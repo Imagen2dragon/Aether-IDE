@@ -48,8 +48,6 @@ export const singleArchFiles = `{${[
 
 const x64ArchFiles = `{${[
 	'*/kerberos.node',
-	'**/extensions/microsoft-authentication/dist/libmsalruntime.dylib',
-	'**/extensions/microsoft-authentication/dist/msal-node-runtime.node',
 	'**/node_modules/@github/copilot-darwin-*/**',
 	'**/node_modules/@github/copilot-sdk-darwin-*/**',
 	'**/node_modules/@github/copilot/prebuilds/darwin-*/*',

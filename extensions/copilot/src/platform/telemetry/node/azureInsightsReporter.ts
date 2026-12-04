@@ -57,12 +57,20 @@ export class AzureInsightReporter implements TelemetrySender {
 	sendEventData(eventName: string, data?: Record<string, any> | undefined): void {
 		const { properties, measurements } = this.separateData(data || {});
 		const trackingId = this.getTrackingId();
-		this.client.trackEvent({
+		const userIdKey = this.client.context.keys.userId;
+		const originalUserId = this.client.context.tags[userIdKey];
+		if (trackingId) {
+			this.client.context.tags[userIdKey] = trackingId;
+		}
+		try {
+			this.client.trackEvent({
 			name: this.massageEventName(eventName),
 			properties,
-			measurements,
-			tagOverrides: trackingId ? { 'ai.user.id': trackingId } : undefined
-		});
+			measurements
+			});
+		} finally {
+			this.client.context.tags[userIdKey] = originalUserId;
+		}
 	}
 
 	sendErrorData(error: Error, data?: Record<string, any> | undefined): void {
@@ -75,13 +83,7 @@ export class AzureInsightReporter implements TelemetrySender {
 	}
 
 	flush(): void | Thenable<void> {
-		return new Promise(resolve => {
-			this.client.flush({
-				callback: () => {
-					resolve(undefined);
-				},
-			});
-		});
+		return this.client.flush();
 	}
 
 	private massageEventName(eventName: string): string {

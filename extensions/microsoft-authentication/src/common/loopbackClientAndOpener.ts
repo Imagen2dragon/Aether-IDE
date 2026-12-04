@@ -3,10 +3,23 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { ILoopbackClient, AuthorizeResponse } from '@azure/msal-node';
 import type { UriEventHandler } from '../UriEventHandler';
 import { env, LogOutputChannel, Uri } from 'vscode';
 import { toPromise } from './async';
+
+interface AuthorizeResponse {
+	code?: string;
+	state?: string;
+	error?: string;
+	error_description?: string;
+	error_uri?: string;
+}
+
+interface ILoopbackClient {
+	listenForAuthCode(): Promise<AuthorizeResponse>;
+	getRedirectUri(): string;
+	closeServer(): void;
+}
 
 export interface ILoopbackClientAndOpener extends ILoopbackClient {
 	openBrowser(url: string): Promise<void>;

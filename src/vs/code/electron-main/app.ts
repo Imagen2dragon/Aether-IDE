@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { app, BrowserWindow, desktopCapturer, globalShortcut, powerMonitor, protocol, screen as electronScreen, session, Session, systemPreferences, WebFrameMain } from 'electron';
+import { isIP } from 'node:net';
 import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
 import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
 import { hostname, release } from 'os';
@@ -428,6 +429,22 @@ export class CodeApplication extends Disposable {
 
 		session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
 			const uri = URI.parse(details.url);
+			if (['http', 'https', 'ws', 'wss'].includes(uri.scheme)) {
+				let isLoopback = false;
+				try {
+					const hostname = new URL(details.url).hostname.replace(/^\[|\]$/g, '');
+					isLoopback = hostname === 'localhost'
+						|| hostname === '::1'
+						|| (isIP(hostname) === 4 && hostname.startsWith('127.'));
+				} catch {
+					isLoopback = false;
+				}
+				if (!isLoopback) {
+					this.logService.warn('Private offline mode blocked an external network request', details.url);
+					return callback({ cancel: true });
+				}
+			}
+
 			if (uri.scheme === Schemas.vscodeWebview) {
 				if (!isAllowedWebviewRequest(uri, details)) {
 					this.logService.error('Blocked vscode-webview request', details.url);

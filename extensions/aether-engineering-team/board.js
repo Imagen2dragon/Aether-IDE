@@ -19,11 +19,14 @@
 		return node;
 	}
 
-	function renderCard(card, stages) {
+	function renderCard(card, stages, canRunRust) {
 		const article = element('article', '', 'card');
 		article.append(element('h3', card.title), element('p', card.role, 'specialist'));
 		if (card.notes) {
 			article.append(element('p', card.notes, 'task-notes'));
+		}
+		if (card.daemonTaskId) {
+			article.append(element('p', `Rust Task ${card.daemonTaskId.slice(0, 14)}… · ${card.daemonStatus || 'Pending'} (${card.daemonSteps || 0} steps)`, 'daemon-meta'));
 		}
 		const stage = element('select', '', 'stage');
 		stage.setAttribute('aria-label', `Stage for ${card.title}`);
@@ -34,11 +37,33 @@
 		const draft = element('button', 'Prepare Draft', 'draft');
 		draft.setAttribute('aria-label', `Prepare draft for ${card.title}`);
 		draft.addEventListener('click', () => host.postMessage({ type: 'draft', id: card.id }));
+		const actions = element('div', '', 'card-actions');
+		actions.append(stage, draft);
+		if (!card.daemonTaskId) {
+			const runRust = element('button', 'Run in Rust Agent', 'rust-action');
+			runRust.disabled = !canRunRust;
+			runRust.title = canRunRust ? 'Execute task in Rust AgentOrchestrator' : 'Trust workspace to run Rust agents';
+			runRust.addEventListener('click', () => host.postMessage({ type: 'daemonRun', id: card.id }));
+			actions.append(runRust);
+		} else {
+			const refreshRust = element('button', 'Refresh Status', 'rust-action');
+			refreshRust.addEventListener('click', () => host.postMessage({ type: 'daemonRefresh', id: card.id }));
+			actions.append(refreshRust);
+			if (card.daemonStatus === 'WaitingForApproval') {
+				const approveRust = element('button', 'Approve Step', 'rust-action');
+				approveRust.addEventListener('click', () => host.postMessage({ type: 'daemonApprove', id: card.id }));
+				actions.append(approveRust);
+			}
+			if (card.daemonStatus !== 'Completed' && card.daemonStatus !== 'Cancelled' && card.daemonStatus !== 'Failed') {
+				const cancelRust = element('button', 'Cancel Rust Task', 'remove');
+				cancelRust.addEventListener('click', () => host.postMessage({ type: 'daemonCancel', id: card.id }));
+				actions.append(cancelRust);
+			}
+		}
 		const remove = element('button', 'Remove', 'remove');
 		remove.setAttribute('aria-label', `Remove ${card.title}`);
 		remove.addEventListener('click', () => host.postMessage({ type: 'remove', id: card.id }));
-		const actions = element('div', '', 'card-actions');
-		actions.append(stage, draft, remove);
+		actions.append(remove);
 		article.append(actions);
 		return article;
 	}
@@ -74,7 +99,7 @@
 		board.replaceChildren(...data.stages.map(name => {
 			const lane = element('section', '', 'lane');
 			const cards = data.cards.filter(card => card.stage === name);
-			lane.append(element('h2', `${name} (${cards.length})`), ...cards.map(card => renderCard(card, data.stages)));
+			lane.append(element('h2', `${name} (${cards.length})`), ...cards.map(card => renderCard(card, data.stages, Boolean(data.hasWorkspace && data.isTrusted))));
 			return lane;
 		}));
 		if (focusedId) {

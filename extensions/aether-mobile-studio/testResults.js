@@ -1,5 +1,7 @@
 /* Copyright (c) Microsoft Corporation. Licensed under the MIT License. */
 const vscode = require('vscode');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 
 const viewId = 'aether.mobile.testResults';
 const historyLimit = 20;
@@ -44,7 +46,7 @@ function registerTestResults(context, taskType) {
 				item.description = vscode.workspace.asRelativePath(entry.uri, false);
 				item.tooltip = entry.uri.fsPath;
 				item.iconPath = new vscode.ThemeIcon('open-preview');
-				item.command = { command: 'aether.mobile.openTestReport', title: item.label, arguments: [entry.uri] };
+				item.command = { command: 'aether.mobile.openTestReport', title: item.label, arguments: [entry.uri, entry.root] };
 				return item;
 			}
 			if (entry.kind === 'summary') {
@@ -69,7 +71,28 @@ function registerTestResults(context, taskType) {
 
 	context.subscriptions.push(changes, vscode.window.registerTreeDataProvider(viewId, provider),
 		vscode.commands.registerCommand('aether.mobile.openTestResults', () => vscode.commands.executeCommand(viewId + '.focus')),
-		vscode.commands.registerCommand('aether.mobile.openTestReport', uri => vscode.env.openExternal(uri)),
+		vscode.commands.registerCommand('aether.mobile.openTestReport', async (uri, root) => {
+			try {
+				if (!(uri instanceof vscode.Uri) || uri.scheme !== 'file' || !(root instanceof vscode.Uri) || root.scheme !== 'file') {
+					throw new Error(vscode.l10n.t('Only local HTML reports inside the test project can be opened.'));
+				}
+				const [realRoot, realReport] = await Promise.all([
+					fs.realpath(root.fsPath),
+					fs.realpath(uri.fsPath)
+				]);
+				const relative = path.relative(realRoot, realReport);
+				if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+					throw new Error(vscode.l10n.t('The report path is outside the test project.'));
+				}
+				const stat = await fs.stat(realReport);
+				if (!stat.isFile() || path.extname(realReport).toLowerCase() !== '.html') {
+					throw new Error(vscode.l10n.t('The selected report is not a local HTML file.'));
+				}
+				await vscode.env.openExternal(vscode.Uri.file(realReport));
+			} catch (error) {
+				vscode.window.showErrorMessage(vscode.l10n.t('Could not open test report: {0}', String(error)));
+			}
+		}),
 		vscode.tasks.onDidStartTaskProcess(({ execution }) => {
 			const run = getRun(execution);
 			if (run) {

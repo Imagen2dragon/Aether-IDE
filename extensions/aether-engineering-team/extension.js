@@ -1,9 +1,29 @@
 /* Copyright (c) Microsoft Corporation. Licensed under the MIT License. */
 const { randomUUID } = require('node:crypto');
 const vscode = require('vscode');
+const { callDaemon } = require('./daemonBridge.js');
 
 const storageKey = 'aether.team.cards';
 const stages = ['Plan', 'Implement', 'Verify', 'Review'];
+
+function mapSpecialistToDaemonRole(roleName) {
+	const lower = String(roleName || '').toLowerCase();
+	if (lower.includes('architect')) return 'architect';
+	if (lower.includes('frontend')) return 'frontend';
+	if (lower.includes('backend')) return 'backend';
+	if (lower.includes('database')) return 'database';
+	if (lower.includes('mobile')) return 'mobile';
+	if (lower.includes('system') || lower.includes('rust')) return 'systems';
+	if (lower.includes('debug')) return 'debugging';
+	if (lower.includes('test')) return 'testing';
+	if (lower.includes('security')) return 'security';
+	if (lower.includes('review')) return 'reviewer';
+	if (lower.includes('devops')) return 'devops';
+	if (lower.includes('research')) return 'researcher';
+	if (lower.includes('doc')) return 'documentation';
+	if (lower.includes('perf')) return 'performance';
+	return 'architect';
+}
 
 async function readRoles(extension) {
 	const roles = new Map();
@@ -21,6 +41,30 @@ async function readRoles(extension) {
 }
 
 function activate(context) {
+	const output = vscode.window.createOutputChannel('Aether Project Brain');
+	context.subscriptions.push(output);
+
+	const daemonRequest = (action, params, extra = {}) => callDaemon(action, params, {
+		cliPath: vscode.workspace.getConfiguration('aether').get('cliPath') || undefined,
+		extensionPath: context.extensionPath,
+		execPath: process.execPath,
+		workspaceRoots: (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath),
+		...extra,
+	});
+
+	const requireTrustedWorkspace = () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		if (!folder) {
+			void vscode.window.showWarningMessage(vscode.l10n.t('Open a workspace folder first.'));
+			return undefined;
+		}
+		if (!vscode.workspace.isTrusted) {
+			void vscode.window.showWarningMessage(vscode.l10n.t('Trust this workspace before running the Aether Rust daemon on it.'));
+			return undefined;
+		}
+		return folder.uri.fsPath;
+	};
+
 	const roleDefinitions = readRoles(context.extension).catch(error => {
 		console.error('Unable to load Aether specialist definitions', error);
 		return new Map();
@@ -29,6 +73,72 @@ function activate(context) {
 	let updates = Promise.resolve();
 	const load = () => context.workspaceState.get(storageKey, []);
 	const draft = (role, text = '') => vscode.commands.executeCommand('aether.assistant.prepareDraft', { role, text });
+
+	context.subscriptions.push(vscode.commands.registerCommand('aether.brain.indexWorkspace', async () => {
+		const root = requireTrustedWorkspace();
+		if (!root) {
+			return;
+		}
+		output.show(true);
+		output.appendLine(`[Project Brain] Indexing workspace: ${root}`);
+		const idxRes = await daemonRequest('IndexWorkspace', { workspace_path: root });
+		if (!idxRes.ok) {
+			output.appendLine(`[Project Brain] Index failed: ${idxRes.error}`);
+			void vscode.window.showErrorMessage(vscode.l10n.t('Aether Project Brain index failed: {0}', idxRes.error));
+			return;
+		}
+		const graphRes = await daemonRequest('QueryProjectGraph', { workspace_path: root });
+		const files = idxRes.data?.files_scanned ?? 0;
+		const symbols = idxRes.data?.total_symbols ?? 0;
+		const nodes = graphRes.ok && Array.isArray(graphRes.data?.nodes) ? graphRes.data.nodes.length : 0;
+		const edges = graphRes.ok && Array.isArray(graphRes.data?.edges) ? graphRes.data.edges.length : 0;
+		output.appendLine(`[Project Brain] Indexed ${files} file(s), ${symbols} symbol(s), ${nodes} graph node(s), ${edges} edge(s).`);
+		void vscode.window.showInformationMessage(vscode.l10n.t('Aether indexed {0} file(s) and {1} symbol(s).', files, symbols));
+	}));
+
+	context.subscriptions.push(vscode.commands.registerCommand('aether.brain.impactRadar', async () => {
+		const root = requireTrustedWorkspace();
+		if (!root) {
+			return;
+		}
+		const filePath = vscode.window.activeTextEditor?.document?.uri?.fsPath;
+		if (!filePath) {
+			void vscode.window.showWarningMessage(vscode.l10n.t('Open a file in the editor to run Change Impact Radar.'));
+			return;
+		}
+		output.show(true);
+		output.appendLine(`[Impact Radar] Analyzing: ${filePath}`);
+		await daemonRequest('QueryProjectGraph', { workspace_path: root });
+		const impactRes = await daemonRequest('AnalyzeChangeImpact', { file_path: filePath });
+		if (!impactRes.ok) {
+			output.appendLine(`[Impact Radar] Failed: ${impactRes.error}`);
+			void vscode.window.showErrorMessage(vscode.l10n.t('Change Impact Radar failed: {0}', impactRes.error));
+			return;
+		}
+		output.appendLine(JSON.stringify(impactRes.data, null, 2));
+		const impacted = Array.isArray(impactRes.data?.impacted_nodes) ? impactRes.data.impacted_nodes.length : 0;
+		void vscode.window.showInformationMessage(vscode.l10n.t('Change Impact Radar found {0} potentially affected node(s). See Aether Project Brain output.', impacted));
+	}));
+
+	context.subscriptions.push(vscode.commands.registerCommand('aether.doctor.run', async () => {
+		output.show(true);
+		output.appendLine('[Environment Doctor] Checking local toolchains via Rust core...');
+		const res = await daemonRequest('RunDoctorCheck');
+		if (!res.ok) {
+			output.appendLine(`[Environment Doctor] Failed: ${res.error}`);
+			void vscode.window.showErrorMessage(vscode.l10n.t('Aether Doctor failed: {0}', res.error));
+			return;
+		}
+		for (const item of res.data?.diagnostics || []) {
+			output.appendLine(`- [${item.status}] ${item.name}: ${item.details}`);
+			if (item.remediation) {
+				output.appendLine(`  Fix: ${item.remediation}`);
+			}
+		}
+		void vscode.window.showInformationMessage(res.data?.all_healthy
+			? vscode.l10n.t('Aether Environment Doctor: all toolchains healthy.')
+			: vscode.l10n.t('Aether Environment Doctor found warnings. See Aether Project Brain output.'));
+	}));
 
 	context.subscriptions.push(vscode.window.registerTreeDataProvider('aether.team.specialists', {
 		getChildren: async () => [{ board: true }, ...[...(await roleDefinitions)].map(([role, definition]) => ({ role, ...definition }))],
@@ -55,7 +165,7 @@ function activate(context) {
 			localResourceRoots: [context.extensionUri]
 		});
 		const sendState = async () => current.webview.postMessage({
-			type: 'state', cards: load(), stages, roles: [...(await roleDefinitions).keys()], hasWorkspace: Boolean(vscode.workspace.workspaceFolders?.length)
+			type: 'state', cards: load(), stages, roles: [...(await roleDefinitions).keys()], hasWorkspace: Boolean(vscode.workspace.workspaceFolders?.length), isTrusted: vscode.workspace.isTrusted
 		});
 		const subscriptions = [vscode.workspace.onDidChangeWorkspaceFolders(() => void sendState())];
 		subscriptions.push(current.webview.onDidReceiveMessage(message => {
@@ -101,6 +211,58 @@ function activate(context) {
 							}
 						}
 						break;
+					case 'daemonRun': {
+						if (!card) {
+							break;
+						}
+						if (!vscode.workspace.isTrusted) {
+							throw new Error(vscode.l10n.t('Trust this workspace before running Rust agents.'));
+						}
+						const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+						const res = await daemonRequest('CreateAgentTask', {
+							role: mapSpecialistToDaemonRole(card.role),
+							objective: [card.title, card.notes].filter(Boolean).join('\n\n'),
+							autonomy_mode: 'assist',
+							workspace_path: workspacePath,
+						});
+						if (!res.ok) {
+							throw new Error(res.error);
+						}
+						const task = res.data || {};
+						await context.workspaceState.update(storageKey, cards.map(item => item === card ? {
+							...item,
+							daemonTaskId: task.task_id,
+							daemonStatus: task.status,
+							daemonSteps: Array.isArray(task.steps) ? task.steps.length : 0,
+						} : item));
+						break;
+					}
+					case 'daemonRefresh':
+					case 'daemonApprove':
+					case 'daemonCancel': {
+						if (!card?.daemonTaskId) {
+							break;
+						}
+						const action = message.type === 'daemonRefresh'
+							? 'GetAgentTask'
+							: message.type === 'daemonApprove'
+								? 'ApproveAgentStep'
+								: 'CancelAgentTask';
+						const params = action === 'ApproveAgentStep'
+							? { task_id: card.daemonTaskId, step_id: String(Math.max(0, (card.daemonSteps || 1) - 1)) }
+							: { task_id: card.daemonTaskId };
+						const res = await daemonRequest(action, params);
+						if (!res.ok) {
+							throw new Error(res.error);
+						}
+						const task = res.data || {};
+						await context.workspaceState.update(storageKey, cards.map(item => item === card ? {
+							...item,
+							daemonStatus: task.status || item.daemonStatus,
+							daemonSteps: Array.isArray(task.steps) ? task.steps.length : item.daemonSteps,
+						} : item));
+						break;
+					}
 				}
 				await sendState();
 			}).catch(error => {
@@ -122,7 +284,7 @@ function activate(context) {
 <p id="status" role="status"></p><div id="board" aria-label="Task stages"></div>
 </main><script src="${resource('board.js')}"></script></body></html>`;
 	}));
-	return { roles: roleDefinitions };
+	return { roles: roleDefinitions, daemonRequest };
 }
 
 module.exports = { activate };
