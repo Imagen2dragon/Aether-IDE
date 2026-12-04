@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { BeforeSendResponse, BrowserWindow, BrowserWindowConstructorOptions, CallbackResponse, Event, HeadersReceivedResponse, OnBeforeRequestListenerDetails, OnBeforeSendHeadersListenerDetails, OnHeadersReceivedListenerDetails, WebContentsWillFrameNavigateEventParams } from 'electron';
+import { isIP } from 'node:net';
 import { Queue, raceTimeout, TimeoutTimer } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { createSingleCallFunction } from '../../../base/common/functional.js';
@@ -35,6 +36,17 @@ type FrameTreeNode = Readonly<{
 	childFrames?: FrameTreeNode[];
 }>;
 
+function isPrivateLoopbackUrl(value: string): boolean {
+	try {
+		const hostname = new URL(value).hostname.replace(/^\[|\]$/g, '');
+		return hostname === 'localhost'
+			|| hostname === '::1'
+			|| (isIP(hostname) === 4 && hostname.startsWith('127.'));
+	} catch {
+		return false;
+	}
+}
+
 /**
  * A web page loader that uses Electron to load web pages and extract their content.
  */
@@ -62,7 +74,7 @@ export class WebPageLoader extends Disposable {
 		private readonly _uri: URI,
 		private readonly _options: IWebContentExtractorOptions | undefined,
 		private readonly _isTrustedDomain: (uri: URI) => boolean,
-		private readonly _agentNetworkFilterService: IAgentNetworkFilterService,
+		_agentNetworkFilterService: IAgentNetworkFilterService,
 	) {
 		super();
 
@@ -115,7 +127,12 @@ export class WebPageLoader extends Disposable {
 	/**
 	 * Loads the web page and extracts its content.
 	 */
-	public async load() {
+	public async load(): Promise<WebContentExtractResult> {
+		const policyError = this.getUriPolicyError(this._uri.toString(true));
+		if (policyError) {
+			return { status: 'error', error: policyError };
+		}
+
 		return await new Promise<WebContentExtractResult>((resolve) => {
 			this._onResult = createSingleCallFunction((result) => {
 				switch (result.status) {
@@ -169,9 +186,9 @@ export class WebPageLoader extends Disposable {
 		}
 
 		if (uri.scheme === Schemas.http || uri.scheme === Schemas.https || uri.scheme === 'ws' || uri.scheme === 'wss') {
-			return this._agentNetworkFilterService.isUriAllowed(uri)
+			return isPrivateLoopbackUrl(url)
 				? undefined
-				: this._agentNetworkFilterService.formatError(uri);
+				: localize('webPageLoader.privateOffline', "Private offline mode blocks requests to external websites.");
 		}
 
 		if (

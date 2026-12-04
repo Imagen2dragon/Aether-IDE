@@ -269,7 +269,6 @@ export class MsalAuthProvider implements AuthenticationProvider {
 					loginHint: options.account?.label,
 					windowHandle: window.nativeHandle ? Buffer.from(window.nativeHandle) : undefined,
 					logger: this._logger,
-					uriHandler: this._uriHandler,
 					resource,
 					callbackUri
 				});

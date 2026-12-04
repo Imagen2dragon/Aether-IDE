@@ -5,6 +5,7 @@
 
 import { session } from 'electron';
 import { createHash } from 'crypto';
+import { isIP } from 'node:net';
 import { normalize } from '../../../base/common/path.js';
 import { isLinux } from '../../../base/common/platform.js';
 import { joinPath } from '../../../base/common/resources.js';
@@ -23,8 +24,17 @@ import { authorizeRemoteFilePath, type IRemoteFileAccess } from './browserSessio
 import { FileAccess, Schemas } from '../../../base/common/network.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { localize } from '../../../nls.js';
-import { IAgentNetworkFilterService } from '../../networkFilter/common/networkFilterService.js';
-import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
+
+function isPrivateLoopbackUrl(value: string): boolean {
+	try {
+		const hostname = new URL(value).hostname.replace(/^\[|\]$/g, '');
+		return hostname === 'localhost'
+			|| hostname === '::1'
+			|| (isIP(hostname) === 4 && hostname.startsWith('127.'));
+	} catch {
+		return false;
+	}
+}
 
 /**
  * Holds an Electron session along with its storage scope and unique browser
@@ -293,10 +303,9 @@ export class BrowserSession {
 	private readonly _remote: BrowserSessionRemote;
 	private readonly _permissions: BrowserSessionPermissions;
 	private _networkFilterEnabled = false;
-	private _sandboxNetworkRestrictions?: ISandboxNetworkRestrictions;
 	sandboxSessionId?: string;
 
-	setSandboxNetworkRestrictions(sessionId: string, restrictions: ISandboxNetworkRestrictions): void {
+	setSandboxNetworkRestrictions(sessionId: string, _restrictions: unknown): void {
 		if (this.storageScope !== BrowserViewStorageScope.Agent) {
 			throw new Error('Sandbox network restrictions require an isolated Agent browser session');
 		}
@@ -304,7 +313,6 @@ export class BrowserSession {
 			throw new Error('Browser sandbox restrictions cannot be shared across agent sessions');
 		}
 		this.sandboxSessionId = sessionId;
-		this._sandboxNetworkRestrictions = restrictions;
 		this.updateNetworkFilter(true);
 	}
 
@@ -324,7 +332,6 @@ export class BrowserSession {
 		readonly storageScope: BrowserViewStorageScope,
 		private _network: IBrowserViewNetwork | undefined,
 		private readonly affinity: string | undefined,
-		@IAgentNetworkFilterService private readonly agentNetworkFilterService: IAgentNetworkFilterService,
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
 		@IProtocolMainService private readonly protocolMainService: IProtocolMainService,
 	) {
@@ -399,16 +406,14 @@ export class BrowserSession {
 	 * Dynamically apply network filtering to Agent sessions.
 	 */
 	private updateNetworkFilter(force = false): void {
-		if (this.storageScope !== BrowserViewStorageScope.Agent) {
-			return;
-		}
-
-		const enabled = this.agentNetworkFilterService.isEnabled(this._sandboxNetworkRestrictions);
+		// All embedded browser sessions obey the product's private offline policy.
+		// The filter is deliberately stricter than per-agent network permissions.
+		const enabled = true;
 		if (!force && this._networkFilterEnabled === enabled) {
 			return;
 		}
 		this._networkFilterEnabled = enabled;
-		this.electronSession.webRequest.onBeforeRequest(enabled ? (details, callback) => {
+		this.electronSession.webRequest.onBeforeRequest((details, callback) => {
 			let uri: URI;
 			try {
 				uri = URI.parse(details.url, true);
@@ -416,8 +421,10 @@ export class BrowserSession {
 				callback({ cancel: true });
 				return;
 			}
-			callback({ cancel: !this.agentNetworkFilterService.isUriAllowed(uri, this._sandboxNetworkRestrictions) });
-		} : null);
+
+			const isNetworkRequest = [Schemas.http, Schemas.https, 'ws', 'wss'].includes(uri.scheme);
+			callback({ cancel: isNetworkRequest && !isPrivateLoopbackUrl(details.url) });
+		});
 	}
 
 	/**

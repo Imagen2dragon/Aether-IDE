@@ -6,12 +6,8 @@
 import { AuthenticationResult } from '@azure/msal-node';
 import { Uri, LogOutputChannel, env } from 'vscode';
 import { ICachedPublicClientApplication } from '../common/publicClientCache';
-import { UriHandlerLoopbackClient } from '../common/loopbackClientAndOpener';
-import { UriEventHandler } from '../UriEventHandler';
 import { loopbackTemplate } from './loopbackTemplate';
 import { Config } from '../common/config';
-
-const DEFAULT_REDIRECT_URI = 'https://vscode.dev/redirect';
 
 export const enum ExtensionHost {
 	Remote,
@@ -33,7 +29,6 @@ interface IMsalFlowTriggerOptions {
 	loginHint?: string;
 	windowHandle?: Buffer;
 	logger: LogOutputChannel;
-	uriHandler: UriEventHandler;
 	claims?: string;
 	/**
 	 * Resource indicator (RFC 8707) for MCP-style flows. When provided, MSAL forwards
@@ -76,39 +71,6 @@ class DefaultLoopbackFlow implements IMsalFlow {
 			claims,
 			resource,
 			redirectUri,
-			responseMode: 'form_post'
-		});
-	}
-}
-
-class UrlHandlerFlow implements IMsalFlow {
-	label = 'protocol handler';
-	options: IMsalFlowOptions = {
-		supportsRemoteExtensionHost: true,
-		supportsUnsupportedClient: false,
-		supportsBroker: false,
-		supportsPortableMode: false
-	};
-
-	async trigger({ cachedPca, authority, scopes, claims, resource, loginHint, windowHandle, logger, uriHandler, callbackUri }: IMsalFlowTriggerOptions): Promise<AuthenticationResult> {
-		logger.info('Trying protocol handler flow...');
-		const loopbackClient = new UriHandlerLoopbackClient(uriHandler, DEFAULT_REDIRECT_URI, callbackUri, logger);
-		let redirectUri: string | undefined;
-		if (cachedPca.isBrokerAvailable && process.platform === 'darwin') {
-			redirectUri = Config.macOSBrokerRedirectUri;
-		}
-		return await cachedPca.acquireTokenInteractive({
-			openBrowser: (url: string) => loopbackClient.openBrowser(url),
-			scopes,
-			authority,
-			loopbackClient,
-			loginHint,
-			prompt: loginHint ? undefined : 'select_account',
-			windowHandle,
-			claims,
-			resource,
-			redirectUri,
-			responseMode: 'form_post'
 		});
 	}
 }
@@ -134,7 +96,6 @@ class DeviceCodeFlow implements IMsalFlow {
 
 export const allFlows: IMsalFlow[] = [
 	new DefaultLoopbackFlow(),
-	new UrlHandlerFlow(),
 	new DeviceCodeFlow()
 ];
 

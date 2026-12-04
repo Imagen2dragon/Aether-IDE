@@ -193,28 +193,11 @@ suite('MSAL flow trigger', () => {
 			authority: 'https://login.microsoftonline.com/common',
 			scopes: ['scope'],
 			callbackUri,
-			uriHandler,
 			logger,
 			resource: RESOURCE
 		});
 
 		assert.strictEqual(cachedPca.interactiveRequests[0]?.resource, RESOURCE);
-		assert.strictEqual(cachedPca.interactiveRequests[0]?.responseMode, 'form_post');
-	});
-
-	test('protocol handler flow forwards resource to acquireTokenInteractive', async () => {
-		await flowFor('protocol handler').trigger({
-			cachedPca,
-			authority: 'https://login.microsoftonline.com/common',
-			scopes: ['scope'],
-			callbackUri,
-			uriHandler,
-			logger,
-			resource: RESOURCE
-		});
-
-		assert.strictEqual(cachedPca.interactiveRequests[0]?.resource, RESOURCE);
-		assert.strictEqual(cachedPca.interactiveRequests[0]?.responseMode, 'form_post');
 	});
 
 	test('device code flow forwards resource to acquireTokenByDeviceCode', async () => {
@@ -223,7 +206,6 @@ suite('MSAL flow trigger', () => {
 			authority: 'https://login.microsoftonline.com/common',
 			scopes: ['scope'],
 			callbackUri,
-			uriHandler,
 			logger,
 			resource: RESOURCE
 		});

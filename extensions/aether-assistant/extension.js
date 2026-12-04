@@ -41,6 +41,18 @@ async function readRoles() {
 	return team ? (await team.activate()).roles : new Map();
 }
 
+async function callDaemon(action, params, options) {
+	const team = vscode.extensions.getExtension('aether.aether-engineering-team');
+	if (!team) {
+		return { ok: false, unavailable: true, error: 'Aether Engineering Team extension is unavailable' };
+	}
+	const api = await team.activate();
+	if (typeof api?.daemonRequest !== 'function') {
+		return { ok: false, unavailable: true, error: 'Aether daemon bridge is unavailable' };
+	}
+	return api.daemonRequest(action, params, options);
+}
+
 function activate(context) {
 	const roles = readRoles().catch(() => new Map());
 	let draft;
@@ -62,6 +74,7 @@ function activate(context) {
 			const post = (type, payload = {}) => webview.postMessage({ type, ...payload });
 			publishDraft = () => { if (draft) { void post('draft', { draft }); } };
 			let models = [];
+			let daemonModels = new Set();
 			let discovery = 0;
 			let active;
 			let history = [];
@@ -95,20 +108,26 @@ function activate(context) {
 				if (message?.type === 'models') {
 					publishDraft?.();
 					const generation = ++discovery;
-					try {
-						const response = await request('/api/tags', { signal: AbortSignal.timeout(4000) });
-						const result = await response.json();
-						const found = result.models.map(model => model.name).filter(name => typeof name === 'string');
-						const names = [...(await roles).keys()];
-						if (generation === discovery) {
-							models = found;
-							void post('models', { models, roles: names });
-						}
-					} catch {
-						if (generation === discovery) {
-							models = [];
-							void post('models', { models, roles: [...(await roles).keys()], unavailable: true });
-						}
+					const [ollamaRes, gatewayRes] = await Promise.allSettled([
+						request('/api/tags', { signal: AbortSignal.timeout(4000) }).then(r => r.json()),
+						callDaemon('ListModels', undefined, { spawnDaemon: false, timeoutMs: 3000 }),
+					]);
+					const ollamaFound = ollamaRes.status === 'fulfilled' && Array.isArray(ollamaRes.value?.models)
+						? ollamaRes.value.models.map(model => model.name).filter(name => typeof name === 'string')
+						: [];
+					const gatewayList = gatewayRes.status === 'fulfilled' && gatewayRes.value?.ok && Array.isArray(gatewayRes.value.data?.models)
+						? gatewayRes.value.data.models.map(model => model.id).filter(id => typeof id === 'string')
+						: [];
+					const names = [...(await roles).keys()];
+					if (generation === discovery) {
+						daemonModels = new Set(gatewayList.filter(id => !ollamaFound.includes(id)));
+						models = [...new Set([...ollamaFound, ...gatewayList])];
+						const ollamaDown = ollamaRes.status !== 'fulfilled';
+						void post('models', {
+							models,
+							roles: names,
+							unavailable: ollamaDown && models.length === 0,
+						});
 					}
 					return;
 				}
@@ -132,6 +151,33 @@ function activate(context) {
 					const system = wantsPlan
 						? `${instructions}\nReturn a short proposal with a summary, action steps, and checks for the user to perform. Only use supplied context. Do not claim that changes or checks were executed. Output JSON matching this schema: ${JSON.stringify(planSchema)}`
 						: instructions;
+					if (daemonModels.has(message.model)) {
+						const gwRes = await callDaemon('ModelComplete', {
+							prompt: turn.content,
+							model: message.model,
+							system,
+						}, { timeoutMs: 120000, signal: controller.signal });
+						if (!gwRes.ok) {
+							throw new Error(gwRes.error || 'ModelGateway request failed');
+						}
+						answer = gwRes.data?.content || '';
+						if (!wantsPlan && answer) {
+							void post('token', { text: answer });
+						}
+						let plan;
+						if (wantsPlan) {
+							try {
+								plan = parsePlan(answer);
+							} catch {
+								throw new Error(vscode.l10n.t('The model did not return a usable plan. Try again or use Send for a chat reply.'));
+							}
+						}
+						if (!controller.signal.aborted && conversation === key) {
+							history = [...history, turn, { role: 'assistant', content: plan ? JSON.stringify(plan) : answer.slice(0, 16000) }].slice(-12);
+						}
+						void post('complete', plan ? { plan } : undefined);
+						return;
+					}
 					const response = await request('/api/chat', {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },

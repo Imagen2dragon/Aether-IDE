@@ -177,9 +177,6 @@ importers:
       '@devcontainers/cli':
         specifier: 0.88.0
         version: 0.88.0
-      '@github/copilot-sdk':
-        specifier: 1.0.33-preview.0
-        version: 1.0.33-preview.0
       '@hpke/core':
         specifier: ^1.9.0
         version: 1.9.0
@@ -192,9 +189,6 @@ importers:
       '@parcel/watcher':
         specifier: ^2.5.6
         version: 2.5.6
-      '@vscode/copilot-api':
-        specifier: ^0.5.2
-        version: 0.5.2
       '@vscode/deviceid':
         specifier: ^0.1.1
         version: 0.1.5
@@ -327,6 +321,14 @@ importers:
       zod:
         specifier: ^4.4.3
         version: 4.4.3
+
+    devDependencies:
+      '@github/copilot-sdk':
+        specifier: 1.0.33-preview.0
+        version: 1.0.33-preview.0
+      '@vscode/copilot-api':
+        specifier: ^0.5.2
+        version: 0.5.2
 
   web:
     dependencies:
